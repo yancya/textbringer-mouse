@@ -13,6 +13,28 @@ class TestMouseIntegration < MouseTestCase
     @buffer = @window.buffer
   end
 
+  def test_click_after_yank_prevents_yank_pop_from_deleting_other_text
+    previous_controller = Controller.current
+    controller = Controller.current = Controller.new
+    KILL_RING.clear
+    KILL_RING.push("older")
+    KILL_RING.push("new")
+    Commands.yank
+    controller.last_command = :yank
+    original = @buffer.to_s
+
+    Curses.push_mouse_event(bstate: Curses::BUTTON1_CLICKED, x: 4, y: 1)
+    @window.send(:handle_mouse_event)
+    assert_equal("newLine 1\nLine".bytesize, @buffer.point)
+
+    assert_raise(EditorError) { Commands.yank_pop }
+    assert_equal(original, @buffer.to_s)
+  ensure
+    KILL_RING.clear
+    Controller.current = previous_controller
+    controller&.close
+  end
+
   def test_handle_mouse_click_moves_cursor
     # このテストはWindow.listの内部実装に依存するためスキップ
     # 実際の動作確認はマニュアルテストで行う

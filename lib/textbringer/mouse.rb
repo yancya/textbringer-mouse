@@ -49,6 +49,13 @@ module Textbringer
       y = event.y
       bstate = event.bstate
 
+      # マウス操作はコマンドループを通らない。クリックやスクロール後に
+      # yank_pop が移動先までの本文を置き換えないよう、連続ヤンクを終了する。
+      if (bstate & Curses::ALL_MOUSE_EVENTS) != 0
+        controller = Controller.current
+        controller.last_command = nil if controller&.last_command == :yank
+      end
+
       # スクロール処理
       if bstate & Curses::BUTTON4_PRESSED != 0
         handle_mouse_scroll_up
