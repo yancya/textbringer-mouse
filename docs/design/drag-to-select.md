@@ -100,3 +100,32 @@ bundle exec ruby tools/mouse_probe.rb "tmp/$tag-0.log" 0 1002
 Shift クリックは現状の代替操作として案内しない。
 #15 では上の遷移に加え、逆方向、折り返し、別ウィンドウ、ホイール、ヤンク直後、連続クリックをモックで検証する。
 実機2種類以上で選択表示、M-w、C-w、二連と三連クリックを確認し、確認済みの端末だけを USAGE.md に載せる。
+
+## #15 の試作で分かったこと
+
+[#15](https://github.com/yancya/textbringer-mouse/issues/15) の試作は上の判断案に沿う。次の3点は案と異なる。
+
+- **ビットの衝突**。下スクロールを無効にはしなかった。押下を受け取ってから解放までの M は移動、それ以外の M は従来どおり下スクロールとして扱う。1002 は押下中の移動しか報告しないので、この区別で足りる。押下中のホイール下は移動として処理されるが、座標はポインタの位置なので選択は変わらない。
+- **有効化の時機**。txtb はプラグインと ~/.textbringer.rb を Window.start のブロック内で読み込む。Window.start を包む従来のフックは、その時点で通過済みのため呼ばれない。擬似端末で txtb 28 を起動すると、main の e166416 では 1000h が出力されなかった。試作では読み込み時に Window が開始済みなら直ちに mousemask を呼ぶ。プラグインは ~/.textbringer.rb より先に読み込まれるため、CONFIG の変更は入力を読む直前に確認して反映する。
+- **選択の表示**。解放後は transient mark mode が有効なら activate_mark を呼び、無効なら表示マークを消す。キーボードで置いたマークと同じ規則にそろえた。
+
+ドラッグは CONFIG[:mouse_drag_select] が真のときだけ有効で、既定は偽。1002 の明示は CONFIG[:mouse_drag_tracking] = :button_event で指定する。
+
+擬似端末から txtb に従来形式の入力を注入する再生は次で行う。引数は auto か button_event。
+
+```sh
+bundle exec ruby tools/replay_drag.rb auto
+```
+
+macOS、Ruby 4.0.10、curses 1.7.0、ncurses 6.0.20150808、textbringer 28、TERM=xterm-256color で1回ずつ実行した結果は次のとおり。
+実機の端末が移動を送るかどうかは、この再生では分からない。
+
+| 操作 | 結果 |
+|---|---|
+| 押下の 5 ms 後から5セル移動して解放 | マーク 6、point 11、リージョン world |
+| 続けて M-w | キルリングの先頭が world |
+| 単クリック | point だけ移動 |
+| 二連、三連クリック | 単語 second、行 second line here を選択 |
+| 2行目から1行目へ逆方向にドラッグ | マーク 20、point 2 |
+| 待機中のホイール下、上 | 3行ずつスクロール |
+| button_event を指定して起動、終了 | 1002h と 1002l を各1回出力 |
