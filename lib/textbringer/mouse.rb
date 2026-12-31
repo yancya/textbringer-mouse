@@ -48,9 +48,16 @@ module Textbringer
     BUTTON_EVENT_TRACKING_OFF = "\e[?1002l"
 
     # 押下から解放までの状態。window が nil の押下は「解放を読み捨てる」印
-    # （モードラインやエコーエリアで押した場合）。
+    # （モードラインやエコーエリアで押した場合と、中断後の解放待ち。
+    # 後者は button だけを持つ）。中・右の通常の押下も window は nil で、
+    # cell に押下セルを持つ。
     Press = Struct.new(:button, :window, :buffer, :anchor, :cell, :last_cell,
-                       :moved, :time, keyword_init: true)
+                       :moved, :time, keyword_init: true) do
+      # 本文上で開始した有効な左ドラッグか（モードライン押下や中断後の解放待ちは含まない）
+      def active_left_drag?
+        button == 1 && !window.nil?
+      end
+    end
     # 直前の単独クリック。連続クリックの判定に使う
     Click = Struct.new(:window, :cell, :time, :count, keyword_init: true)
 
@@ -169,8 +176,9 @@ module Textbringer
         return nil  # マウスイベントは通常のキーとして処理しない
       end
 
-      # 押下中に別の入力が来たら、仮の選択表示ごとジェスチャを破棄する
-      cancel_mouse_gesture if key && Mouse.gesture.press
+      # 押下中に別の入力が来たら、仮の選択表示ごとジェスチャを破棄する。
+      # ボタンはまだ押されているので、後から届く解放は読み捨てる
+      cancel_mouse_gesture(await_release: true) if key && Mouse.gesture.press
 
       key
     end
@@ -330,10 +338,10 @@ module Textbringer
 
     # 押下中の移動: 開始ウィンドウの本文内に座標を収め、point だけを動かす
     def handle_drag_motion(press, y, x)
-      return :skip_redisplay unless press.button == 1 && press.window
+      return :skip_redisplay unless press.active_left_drag?
 
       unless drag_target_alive?(press)
-        cancel_mouse_gesture
+        cancel_mouse_gesture(await_release: true)
         return
       end
 
@@ -425,7 +433,7 @@ module Textbringer
     # 中・右ボタンの押下。解放が同じセルに来たときだけクリックとして扱う
     def handle_other_button_press(button, y, x)
       gesture = Mouse.gesture
-      return if gesture.press&.button == 1 # 左ドラッグ中は無視する
+      return if gesture.press&.active_left_drag? # 左ドラッグ中は無視する
 
       gesture.press = Mouse::Press.new(button: button, cell: [y, x])
       gesture.last_click = nil
@@ -456,12 +464,14 @@ module Textbringer
       ]
     end
 
-    # 進行中のジェスチャを破棄する。仮の選択表示も消す
-    def cancel_mouse_gesture(keep_clicks: false)
+    # 進行中のジェスチャを破棄する。仮の選択表示も消す。
+    # await_release: ボタンがまだ押されている中断で指定する。同じボタンの解放を
+    # 読み捨てる印（window のない Press）を残し、解放が通常クリックになるのを防ぐ
+    def cancel_mouse_gesture(keep_clicks: false, await_release: false)
       gesture = Mouse.gesture
       press = gesture.press
       press.buffer.delete_visible_mark if press&.buffer
-      gesture.press = nil
+      gesture.press = (Mouse::Press.new(button: press.button) if await_release && press)
       gesture.last_click = nil unless keep_clicks
     end
 
