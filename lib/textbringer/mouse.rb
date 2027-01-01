@@ -16,13 +16,27 @@ end
 
 module Textbringer
   module Mouse
-    # Mouse機能を初期化
+    # 中クリックとして扱う bstate。素早い連打は ncurses が1件にまとめて
+    # DOUBLE / TRIPLE として渡すので、それぞれ1回の中クリックとして扱う。
+    MIDDLE_CLICK_MASK = Curses::BUTTON2_CLICKED |
+                        Curses::BUTTON2_DOUBLE_CLICKED |
+                        Curses::BUTTON2_TRIPLE_CLICKED
+
+    class << self
+      # 中ボタンが押された画面座標 [y, x]。押してから離すまでが mouseinterval を
+      # 超えると ncurses は BUTTON2_CLICKED にまとめず、PRESSED と RELEASED を
+      # 別々に渡す。その2件を対にするために、直前の押下位置だけを覚えておく。
+      attr_accessor :middle_press
+    end
   end
 
   # Window#get_charの拡張 - マウスイベント検出
   module WindowMouseExtension
     def get_char
       key = super
+
+      # 中ボタンを押したままキーを打った場合、後から届く解放では貼り付けない
+      Mouse.middle_press = nil if key && key != Curses::KEY_MOUSE
 
       if key == Curses::KEY_MOUSE
         handle_mouse_event
@@ -56,6 +70,11 @@ module Textbringer
         controller.last_command = nil if controller&.last_command == :yank
       end
 
+      # 中ボタンの押下位置は次のマウスイベント1件にだけ有効。
+      # 間に別のイベントが挟まったら、解放が届いても貼り付けない。
+      middle_press = Mouse.middle_press
+      Mouse.middle_press = nil
+
       # スクロール処理
       if bstate & Curses::BUTTON4_PRESSED != 0
         handle_mouse_scroll_up
@@ -84,8 +103,18 @@ module Textbringer
       end
 
       # 中クリック処理 - クリック位置にカーソルを移動してヤンク
-      if bstate & Curses::BUTTON2_CLICKED != 0
+      if bstate & Mouse::MIDDLE_CLICK_MASK != 0
         handle_middle_click(y, x)
+        return
+      end
+
+      # ncurses がクリックにまとめなかった中ボタンの押下と解放。
+      # 同じセルで押して離したときだけ中クリックとして扱う。
+      if bstate & Curses::BUTTON2_PRESSED != 0
+        Mouse.middle_press = [y, x]
+        return
+      elsif bstate & Curses::BUTTON2_RELEASED != 0
+        handle_middle_click(y, x) if middle_press == [y, x]
         return
       end
 
@@ -226,8 +255,14 @@ module Textbringer
       begin
         Commands.yank
       rescue EditorError
-        # キルリングが空 - pointの移動だけ行い、ヤンクはしない
+        # キルリングが空、または読み取り専用バッファ - pointの移動だけ行う
+        return
       end
+
+      # マウス操作はコマンドループを通らないので、yank_pop (M-y) が続けて
+      # 使えるよう、ヤンクしたことを自分で記録する。次のマウス操作では
+      # handle_mouse_event の先頭で取り消される。
+      Controller.current&.last_command = :yank
     end
 
     # 指定した画面座標にあるウィンドウを返す（エコーエリアは対象外）。
