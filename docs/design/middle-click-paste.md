@@ -155,7 +155,7 @@ Shift や Option を押しながらの中クリックは、端末側の貼り付
 
 ## 検証結果と実機で確かめること
 
-Ruby 4.0.10、Textbringer 28 で `TERM=xterm-256color bundle exec rake test` を実行し、61件、84 assertions、失敗とエラーは各0件、既存の保留は7件だった。
+試作前（d266ef2）は Ruby 4.0.10、Textbringer 28 で `TERM=xterm-256color bundle exec rake test` を実行し、61件、84 assertions、失敗とエラーは各0件、既存の保留は7件だった。
 中クリックのテストは4件から15件に増えた。
 追加した11件のテストだけを main の実装に当てると、5件が失敗する（M-y、同じセルでの押下と解放、その Shift 付き、解放が2回届く場合、連打）。
 残りの6件は、貼り付けない場合の挙動を固定するもので、main でも通る。
@@ -163,11 +163,7 @@ Ruby 4.0.10、Textbringer 28 で `TERM=xterm-256color bundle exec rake test` を
 
 ### 保留7件の内訳
 
-保留の7件は、すべて `test/textbringer/mouse/test_mouse_integration.rb` の `TestMouseIntegration` にある。
-`TESTOPTS="--verbose=verbose"` を付けて実行し、保留として報告されたテスト名と行を読み取った。
-どれも本体が `pend` の1行だけで、環境を見ずに必ず保留になる。
-そのため Ruby の版や Textbringer の版によらず、CI の4ジョブでも同じ7件になる。
-このファイルはこのブランチで変更しておらず、main でも同じ7件が保留である。
+以下は d266ef2 時点の `TestMouseIntegration` の保留7件。行番号は当時の `test/textbringer/mouse/test_mouse_integration.rb` に対応する。
 `pend` は 2026-01-26 のコミット 4bdc15d と 9de4886 で入った。
 
 | テスト | 行 | 保留の理由（`pend` の文言） | 同じ挙動を確かめている既存のテスト |
@@ -180,18 +176,14 @@ Ruby 4.0.10、Textbringer 28 で `TERM=xterm-256color bundle exec rake test` を
 | `test_handle_mouse_click_outside_windows` | 144 | 同上 | なし |
 | `test_mousemask_initialization` | 150 | Requires Window.start to be called | なし |
 
-中クリックを扱うテストは7件に含まれない。
-中クリックのテスト15件は `test_middle_click.rb` にあり、すべて実行されて通っている。
-したがって保留7件は、このブランチの変更の検証を弱めていない。
+このうち代替のない5件にテスト本体を実装した。Ruby 4.1.0、Textbringer 28 で全61件、95 assertions、失敗・エラー各0件、保留2件。
+残るカーソル移動と2行目のクリックは、上表のヤンク後のテストでも確認している。
 
-保留の理由になっている Window と Buffer の初期化は、現在の `test_helper.rb` のモックで足りている。
-`TestModeLineClick` と `TestMiddleClick` が同じモックで `handle_mouse_event` を呼んでいるからである。
-最初の6件のうち、既存のテストが確かめていない4つの挙動（`BUTTON1_PRESSED` だけ、`BUTTON1_RELEASED` だけ、ウィンドウ外、本文のクリックでのフォーカス切り替え）は、このモックで試し書きして通ることを確かめた。
-残る2件は既存のテストが同じ挙動を通している。
-したがって最初の6件は、今なら実際のテストに書き直せる。
-試し書きはこのブランチに入れていない。
-`test_mousemask_initialization` は `Window.start` の差し替えが要り、#21 が `mousemask` の呼び出し箇所を変えるので、#21 の後に書くのがよい。
-このブランチでは7件に手を入れていない。
+左ボタンの押下と解放を別々に送り、本文クリックでのウィンドウとバッファの切り替え、右端の1列外での無操作も確認する。
+起動テストでは Window のサブクラスで `original_start` を差し替え、`start` がブロックを呼ぶ時点のマスクを確認する。
+起動後にプラグインを読み込む経路は対象外。#21 で初期化方法を変える際には、このテストも見直す。
+
+### 実機での確認
 
 モックと擬似端末の再生は、実機の端末が中クリックを送るかどうかを検証していない。
 採用の前に、中クリックを渡す端末1種類以上で次を確かめ、確認できた端末だけを USAGE.md に載せる。
