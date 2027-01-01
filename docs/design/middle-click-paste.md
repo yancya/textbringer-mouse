@@ -161,6 +161,38 @@ Ruby 4.0.10、Textbringer 28 で `TERM=xterm-256color bundle exec rake test` を
 残りの6件は、貼り付けない場合の挙動を固定するもので、main でも通る。
 キー入力での取り消しを実装から外すと、対応するテスト1件が失敗することも確かめた。
 
+### 保留7件の内訳
+
+保留の7件は、すべて `test/textbringer/mouse/test_mouse_integration.rb` の `TestMouseIntegration` にある。
+`TESTOPTS="--verbose=verbose"` を付けて実行し、保留として報告されたテスト名と行を読み取った。
+どれも本体が `pend` の1行だけで、環境を見ずに必ず保留になる。
+そのため Ruby の版や Textbringer の版によらず、CI の4ジョブでも同じ7件になる。
+このファイルはこのブランチで変更しておらず、main でも同じ7件が保留である。
+`pend` は 2026-01-26 のコミット 4bdc15d と 9de4886 で入った。
+
+| テスト | 行 | 保留の理由（`pend` の文言） | 同じ挙動を確かめている既存のテスト |
+|---|---|---|---|
+| `test_handle_mouse_click_moves_cursor` | 41 | Requires full Window/Buffer initialization | `test_click_after_yank_prevents_yank_pop_from_deleting_other_text` が左クリックで point が動くことを確かめている |
+| `test_handle_mouse_click_with_button1_pressed` | 45 | 同上 | なし |
+| `test_handle_mouse_click_with_button1_released` | 49 | 同上 | なし |
+| `test_handle_mouse_click_on_second_line` | 136 | 同上 | 上と同じテストが2行目（y: 1）のクリックを使っている |
+| `test_handle_mouse_click_switches_window_focus` | 140 | 同上 | `TestModeLineClick` がモードラインのクリックでの切り替えを確かめている。本文のクリックでの切り替えは、なし |
+| `test_handle_mouse_click_outside_windows` | 144 | 同上 | なし |
+| `test_mousemask_initialization` | 150 | Requires Window.start to be called | なし |
+
+中クリックを扱うテストは7件に含まれない。
+中クリックのテスト15件は `test_middle_click.rb` にあり、すべて実行されて通っている。
+したがって保留7件は、このブランチの変更の検証を弱めていない。
+
+保留の理由になっている Window と Buffer の初期化は、現在の `test_helper.rb` のモックで足りている。
+`TestModeLineClick` と `TestMiddleClick` が同じモックで `handle_mouse_event` を呼んでいるからである。
+最初の6件のうち、既存のテストが確かめていない4つの挙動（`BUTTON1_PRESSED` だけ、`BUTTON1_RELEASED` だけ、ウィンドウ外、本文のクリックでのフォーカス切り替え）は、このモックで試し書きして通ることを確かめた。
+残る2件は既存のテストが同じ挙動を通している。
+したがって最初の6件は、今なら実際のテストに書き直せる。
+試し書きはこのブランチに入れていない。
+`test_mousemask_initialization` は `Window.start` の差し替えが要り、#21 が `mousemask` の呼び出し箇所を変えるので、#21 の後に書くのがよい。
+このブランチでは7件に手を入れていない。
+
 モックと擬似端末の再生は、実機の端末が中クリックを送るかどうかを検証していない。
 採用の前に、中クリックを渡す端末1種類以上で次を確かめ、確認できた端末だけを USAGE.md に載せる。
 
