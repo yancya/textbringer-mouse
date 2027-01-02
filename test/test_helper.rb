@@ -49,7 +49,13 @@ module Curses
   end
 
   class << self
-    attr_accessor :mouse_event_queue, :mouse_mask
+    attr_accessor :mouse_event_queue, :mouse_mask, :mouse_interval
+    
+    # クリック合成間隔の設定（モック）。nil は「一度も呼ばれていない」
+    def mouseinterval(interval)
+      @mouse_interval = interval
+      true
+    end
 
     # マウスマスク設定（モック）
     def mousemask(mask)
@@ -77,6 +83,7 @@ require "textbringer/mouse"
 
 # ミニマルなテストケースベースクラス
 require "test/unit"
+require "stringio"
 
 class MouseTestCase < Test::Unit::TestCase
   include Textbringer
@@ -84,6 +91,8 @@ class MouseTestCase < Test::Unit::TestCase
   def setup
     # 各テスト前にマウスイベントキューをクリア
     Curses.mouse_event_queue.clear
+    Curses.mouse_interval = nil
+    reset_mouse_plugin_state
 
     # NOTE: Buffer.list / Window.list はどちらも class variable (@@list, @@current)
     # を参照するため、instance variable の @list/@current をリセットしても
@@ -97,6 +106,7 @@ class MouseTestCase < Test::Unit::TestCase
 
   def teardown
     Curses.mouse_event_queue.clear
+    reset_mouse_plugin_state
 
     Buffer.class_variable_set(:@@list, [])
     Buffer.class_variable_set(:@@current, nil)
@@ -104,6 +114,20 @@ class MouseTestCase < Test::Unit::TestCase
     Window.class_variable_set(:@@current, nil)
   end
 
+  # ドラッグ選択の設定・ジェスチャ状態・時計・端末出力先を既定に戻す
+  def reset_mouse_plugin_state
+    CONFIG[:mouse_drag_select] = false
+    CONFIG[:mouse_drag_tracking] = :auto
+    CONFIG[:mouse_double_click_interval] = 0.166
+    @terminal_output = StringIO.new
+    Textbringer::Mouse.terminal_output = @terminal_output
+    Textbringer::Mouse.clock = nil
+    Textbringer::Mouse.setup
+    Curses.mouse_interval = nil
+    @terminal_output.truncate(0)
+    @terminal_output.rewind
+  end
+  
   # テスト用の簡易Window/Buffer生成ヘルパー
   def create_test_window(name: "*test*", width: 80, height: 24, x: 0, y: 0, content: nil)
     buffer = Buffer.new_buffer(name)

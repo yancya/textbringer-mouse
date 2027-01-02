@@ -20,6 +20,17 @@ module Textbringer
 end
 
 module Textbringer
+  # ドラッグ選択（実験的）。true にするとクリック判定を ncurses から
+  # プラグインに移し、押下・移動・解放を直接扱う。docs/design/drag-to-select.md 参照
+  CONFIG[:mouse_drag_select] = false unless CONFIG.key?(:mouse_drag_select)
+  # :auto は ncurses の要求に任せる。:button_event は xterm の 1002
+  # （押下中のセル移動を報告）を端末に明示的に要求する
+  CONFIG[:mouse_drag_tracking] ||= :auto
+  # ドラッグ選択の有効時に、前回の解放から次の押下までを連続クリックとみなす秒数
+  CONFIG[:mouse_double_click_interval] ||= 0.166 # Mouse::DEFAULT_DOUBLE_CLICK_INTERVAL と同じ
+end
+
+module Textbringer
   module Mouse
     # 中クリックとして扱う bstate。素早い連打は ncurses が1件にまとめて
     # DOUBLE / TRIPLE として渡すので、それぞれ1回の中クリックとして扱う。
@@ -27,30 +38,147 @@ module Textbringer
                         Curses::BUTTON2_DOUBLE_CLICKED |
                         Curses::BUTTON2_TRIPLE_CLICKED
 
+    # 押下中の移動で再描画する最短間隔（秒）
+    MOTION_REDISPLAY_INTERVAL = 0.016
+    # ncurses の mouseinterval の既定値（ミリ秒）。Ruby curses は現在値を
+    # 取得できないため、ドラッグ選択を無効に戻すときはこの値を設定する
+    DEFAULT_MOUSE_INTERVAL = 166
+    DEFAULT_DOUBLE_CLICK_INTERVAL = 0.166
+    BUTTON_EVENT_TRACKING_ON = "\e[?1002h"
+    BUTTON_EVENT_TRACKING_OFF = "\e[?1002l"
+
+    # 押下から解放までの状態。window が nil の押下は「解放を読み捨てる」印
+    # （モードラインやエコーエリアで押した場合と、中断後の解放待ち。
+    # 後者は button だけを持つ）。中・右の通常の押下も window は nil で、
+    # cell に押下セルを持つ。
+    Press = Struct.new(:button, :window, :buffer, :anchor, :cell, :last_cell,
+                       :moved, :time, keyword_init: true) do
+      # 本文上で開始した有効な左ドラッグか（モードライン押下や中断後の解放待ちは含まない）
+      def active_left_drag?
+        button == 1 && !window.nil?
+      end
+    end
+    # 直前の単独クリック。連続クリックの判定に使う
+    Click = Struct.new(:window, :cell, :time, :count, keyword_init: true)
+
+    class Gesture
+      attr_accessor :press, :last_click, :last_motion_redisplay
+
+      def initialize
+        @last_motion_redisplay = -Float::INFINITY
+      end
+    end
+
     class << self
       # 中ボタンが押された画面座標 [y, x]。押してから離すまでが mouseinterval を
       # 超えると ncurses は BUTTON2_CLICKED にまとめず、PRESSED と RELEASED を
       # 別々に渡す。その2件を対にするために、直前の押下位置だけを覚えておく。
       attr_accessor :middle_press
+
+      attr_writer :clock, :terminal_output
+
+      # マウスイベントを要求し、CONFIG に従ってドラッグ選択の入力方式を整える。
+      # 何度呼んでもよい。
+      def setup
+        Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
+        was_enabled = @drag_select
+        @applied_config = current_config
+        @drag_select = @applied_config.first
+        @gesture = Gesture.new
+
+        if @drag_select
+          # クリック合成を止めないと、押下直後の移動で押下位置が失われる
+          Curses.mouseinterval(0)
+        elsif was_enabled
+          Curses.mouseinterval(DEFAULT_MOUSE_INTERVAL)
+        end
+
+        if @drag_select && CONFIG[:mouse_drag_tracking] == :button_event
+          enable_button_event_tracking
+        else
+          disable_button_event_tracking
+        end
+      end
+
+      # CONFIG が前回の setup から変わっていれば適用し直す。
+      # txtb はプラグインを ~/.textbringer.rb より先に読み込むので、利用者の設定は
+      # 読み込み時点ではまだ見えない。入力を読む直前に毎回確認する。
+      def apply_config_changes
+        setup unless @applied_config == current_config
+      end
+
+      # 端末に要求した追跡モードを解除する。終了時（例外時も含む）に呼ぶ
+      def teardown
+        disable_button_event_tracking
+      end
+
+      def drag_select?
+        @drag_select ? true : false
+      end
+
+      def gesture
+        @gesture ||= Gesture.new
+      end
+
+      def now
+        @clock ? @clock.call : Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
+
+      private
+
+      def current_config
+        [CONFIG[:mouse_drag_select] ? true : false, CONFIG[:mouse_drag_tracking]]
+      end
+
+      # Textbringer は $stdout を差し替えるので、端末へは STDOUT に直接書く
+      def terminal_output
+        @terminal_output || STDOUT
+      end
+
+      def enable_button_event_tracking
+        return if @button_event_tracking
+
+        terminal_output.write(BUTTON_EVENT_TRACKING_ON)
+        terminal_output.flush
+        @button_event_tracking = true
+        unless @at_exit_registered
+          @at_exit_registered = true
+          at_exit { teardown }
+        end
+      end
+
+      def disable_button_event_tracking
+        return unless @button_event_tracking
+
+        @button_event_tracking = false
+        terminal_output.write(BUTTON_EVENT_TRACKING_OFF)
+        terminal_output.flush
+      rescue IOError, SystemCallError
+        # 端末が既に閉じている
+      end
     end
   end
 
   # Window#get_charの拡張 - マウスイベント検出
   module WindowMouseExtension
     def get_char
+      Mouse.apply_config_changes
       key = super
 
       # 中ボタンを押したままキーを打った場合、後から届く解放では貼り付けない
       Mouse.middle_press = nil if key && key != Curses::KEY_MOUSE
 
       if key == Curses::KEY_MOUSE
-        handle_mouse_event
-
-        # マウスイベント処理後に画面を再描画
-        Window.redisplay
+        # マウスイベント処理後に画面を再描画する。
+        # ドラッグ中に間引いた移動などは :skip_redisplay を返す
+        Window.redisplay unless handle_mouse_event == :skip_redisplay
 
         return nil  # マウスイベントは通常のキーとして処理しない
       end
+
+      # 押下中に別の入力が来たら、仮の選択表示ごとジェスチャを破棄する。
+      # ボタンはまだ押されているので、後から届く解放は読み捨てる
+      cancel_mouse_gesture(await_release: true) if key && Mouse.gesture.press
 
       key
     end
@@ -79,6 +207,9 @@ module Textbringer
       # 間に別のイベントが挟まったら、解放が届いても貼り付けない。
       middle_press = Mouse.middle_press
       Mouse.middle_press = nil
+
+      # ドラッグ選択の有効時は押下・移動・解放をプラグイン側で解釈する
+      return handle_raw_mouse_event(y, x, bstate) if Mouse.drag_select?
 
       # スクロール処理
       if bstate & Curses::BUTTON4_PRESSED != 0
@@ -129,6 +260,219 @@ module Textbringer
          (bstate & Curses::BUTTON1_RELEASED != 0)
         handle_mouse_click(y, x)
       end
+    end
+
+    # ドラッグ選択の有効時のイベント振り分け。
+    # mouseinterval(0) により ncurses はクリックを合成せず、押下 (P)・
+    # 移動 (M)・解放 (R) がそのまま届く。戻り値 :skip_redisplay は再描画不要を表す。
+    def handle_raw_mouse_event(y, x, bstate)
+      press = Mouse.gesture.press
+      motion = bstate & Curses::REPORT_MOUSE_POSITION != 0
+
+      if bstate & Curses::BUTTON4_PRESSED != 0
+        handle_mouse_scroll_up
+      elsif press && motion
+        # 押下中の移動。P と M の複合値でも開始位置は更新しない。
+        # BUTTON5_PRESSED を持たない ncurses では下スクロールの補完値と移動ビットが
+        # 同じ値になり bstate では区別できないが、押下中なら移動とみなせる
+        handle_drag_motion(press, y, x)
+      elsif bstate & Curses::BUTTON5_PRESSED != 0
+        handle_mouse_scroll_down
+      elsif motion
+        :skip_redisplay # 開始位置のない移動からは何も作らない
+      elsif bstate & Curses::BUTTON1_DOUBLE_CLICKED != 0
+        # 以下の合成済みクリックは mouseinterval(0) が効かない環境向けに残す
+        cancel_mouse_gesture
+        handle_double_click(y, x)
+      elsif bstate & Curses::BUTTON1_TRIPLE_CLICKED != 0
+        cancel_mouse_gesture
+        handle_triple_click(y, x)
+      elsif bstate & Curses::BUTTON3_CLICKED != 0
+        cancel_mouse_gesture
+        handle_right_click(y, x)
+      elsif bstate & Curses::BUTTON2_CLICKED != 0
+        cancel_mouse_gesture
+        handle_middle_click(y, x)
+      elsif bstate & Curses::BUTTON1_CLICKED != 0
+        cancel_mouse_gesture
+        handle_mouse_click(y, x)
+      elsif bstate & Curses::BUTTON1_PRESSED != 0
+        handle_button1_press(y, x)
+      elsif bstate & Curses::BUTTON1_RELEASED != 0
+        handle_button1_release(y, x)
+      elsif bstate & Curses::BUTTON2_PRESSED != 0
+        handle_other_button_press(2, y, x)
+      elsif bstate & Curses::BUTTON2_RELEASED != 0
+        handle_other_button_release(2, y, x) { handle_middle_click(y, x) }
+      elsif bstate & Curses::BUTTON3_PRESSED != 0
+        handle_other_button_press(3, y, x)
+      elsif bstate & Curses::BUTTON3_RELEASED != 0
+        handle_other_button_release(3, y, x) { handle_right_click(y, x) }
+      end
+    end
+
+    # 左押下: 本文ならフォーカスを移し、開始位置を固定して仮の選択表示を始める
+    def handle_button1_press(y, x)
+      gesture = Mouse.gesture
+      cancel_mouse_gesture(keep_clicks: true) if gesture.press
+
+      window = window_at(y, x)
+      Window.current = window if window && !window.current?
+      pos = window&.screen_to_buffer_pos(y, x)
+      unless pos
+        # ウィンドウ外・モードラインではドラッグを始めない。解放は読み捨てる
+        gesture.press = Mouse::Press.new(button: 1)
+        gesture.last_click = nil
+        return
+      end
+
+      buffer = window.buffer
+      buffer.deactivate_mark # 古い選択を解除（マーク自体は残る）
+      buffer.goto_char(pos)
+      buffer.set_visible_mark(pos)
+      gesture.press = Mouse::Press.new(
+        button: 1, window: window, buffer: buffer, anchor: pos,
+        cell: [y, x], last_cell: [y, x], moved: false, time: Mouse.now
+      )
+    end
+
+    # 押下中の移動: 開始ウィンドウの本文内に座標を収め、point だけを動かす
+    def handle_drag_motion(press, y, x)
+      return :skip_redisplay unless press.active_left_drag?
+
+      unless drag_target_alive?(press)
+        cancel_mouse_gesture(await_release: true)
+        return
+      end
+
+      cell = clamp_to_text_area(press.window, y, x)
+      return :skip_redisplay if cell == press.last_cell
+
+      press.last_cell = cell
+      press.moved = true
+      press.buffer.goto_char(press.window.screen_to_buffer_pos(*cell))
+
+      # 移動は毎秒100件を超えることがある。座標は毎回反映し、描画だけ間引く
+      gesture = Mouse.gesture
+      now = Mouse.now
+      return :skip_redisplay if now - gesture.last_motion_redisplay < Mouse::MOTION_REDISPLAY_INTERVAL
+
+      gesture.last_motion_redisplay = now
+      nil
+    end
+
+    # 左解放: 開始位置と違えばマークを積んで選択を確定、同じなら通常クリック
+    def handle_button1_release(y, x)
+      gesture = Mouse.gesture
+      press = gesture.press
+
+      if press.nil?
+        # 押下を受け取っていない解放。位置だけ動かし、選択は作らない
+        gesture.last_click = nil
+        return handle_mouse_click(y, x)
+      end
+      return unless press.button == 1
+
+      gesture.press = nil
+      return unless press.window
+
+      unless drag_target_alive?(press)
+        press.buffer.delete_visible_mark
+        gesture.last_click = nil
+        return
+      end
+
+      cell = clamp_to_text_area(press.window, y, x)
+      press.moved ||= cell != press.cell
+      buffer = press.buffer
+      pos = press.window.screen_to_buffer_pos(*cell)
+      buffer.goto_char(pos)
+
+      if pos != press.anchor
+        # キーボードで置いたマークと同じ扱いにする（kill/copy/indent が使える）
+        buffer.push_mark(press.anchor)
+        if TransientMarkMode.enabled?
+          buffer.activate_mark
+        else
+          buffer.delete_visible_mark
+        end
+        gesture.last_click = nil
+      else
+        buffer.delete_visible_mark
+        if press.moved
+          gesture.last_click = nil
+        else
+          count_click(press, y, x)
+        end
+      end
+    end
+
+    # 同じウィンドウ・同じセルでの連続クリックを数え、2回目で単語、3回目で行を選ぶ
+    def count_click(press, y, x)
+      gesture = Mouse.gesture
+      last = gesture.last_click
+      continued = last && last.window.equal?(press.window) && last.cell == press.cell &&
+        press.time - last.time <= (CONFIG[:mouse_double_click_interval] || Mouse::DEFAULT_DOUBLE_CLICK_INTERVAL)
+      count = continued ? last.count + 1 : 1
+
+      case count
+      when 2
+        handle_double_click(y, x)
+      when 3
+        handle_triple_click(y, x)
+      end
+
+      gesture.last_click =
+        if count >= 3
+          nil
+        else
+          Mouse::Click.new(window: press.window, cell: press.cell, time: Mouse.now, count: count)
+        end
+    end
+
+    # 中・右ボタンの押下。解放が同じセルに来たときだけクリックとして扱う
+    def handle_other_button_press(button, y, x)
+      gesture = Mouse.gesture
+      return if gesture.press&.active_left_drag? # 左ドラッグ中は無視する
+
+      gesture.press = Mouse::Press.new(button: button, cell: [y, x])
+      gesture.last_click = nil
+    end
+
+    def handle_other_button_release(button, y, x)
+      gesture = Mouse.gesture
+      press = gesture.press
+      return unless press && press.button == button
+
+      gesture.press = nil
+      yield if press.cell == [y, x]
+    end
+
+    # ドラッグ対象がまだ有効か（ウィンドウが消えた・別バッファを表示した・
+    # フォーカスが移った場合は続行しない）
+    def drag_target_alive?(press)
+      window = press.window
+      !window.deleted? && Window.list.include?(window) &&
+        window.buffer.equal?(press.buffer) && Window.current.equal?(window)
+    end
+
+    # 座標をウィンドウの本文矩形（モードライン行を除く）に収める
+    def clamp_to_text_area(window, y, x)
+      [
+        y.clamp(window.y, window.y + window.lines - 2),
+        x.clamp(window.x, window.x + window.columns - 1)
+      ]
+    end
+
+    # 進行中のジェスチャを破棄する。仮の選択表示も消す。
+    # await_release: ボタンがまだ押されている中断で指定する。同じボタンの解放を
+    # 読み捨てる印（window のない Press）を残し、解放が通常クリックになるのを防ぐ
+    def cancel_mouse_gesture(keep_clicks: false, await_release: false)
+      gesture = Mouse.gesture
+      press = gesture.press
+      press.buffer.delete_visible_mark if press&.buffer
+      gesture.press = (Mouse::Press.new(button: press.button) if await_release && press)
+      gesture.last_click = nil unless keep_clicks
     end
 
     # マウススクロール処理 - 上にスクロール（内容を下に = top_of_windowを後方へ）
@@ -353,16 +697,18 @@ module Textbringer
     def start(&block)
       original_start do
         # Curses.init_screen後にマウスを有効化
-        Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
+        Mouse.setup
 
-        block.call
+        begin
+          block.call
+        ensure
+          Mouse.teardown
+        end
       end
     end
   end
 
   # txtb はプラグインと ~/.textbringer.rb を Window.start のブロック内で読み込む。
   # その時点で上のフックは通過済みなので、起動後に読み込まれた場合はここで有効化する。
-  if Window.class_variable_get(:@@started)
-    Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
-  end
+  Mouse.setup if Window.class_variable_get(:@@started)
 end
