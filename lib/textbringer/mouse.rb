@@ -3,10 +3,15 @@
 require "textbringer"
 require_relative "mouse/version"
 
-# BUTTON5_PRESSED が定義されていない環境用の定義
-# 通常はスクロールダウン用だが、環境によっては未定義
+# Ruby の curses は BUTTON5_PRESSED（下スクロール）を公開しないため補う。
+# ncurses のマウス ABI v2（Linux など）はボタンごとに5ビットで、ボタン5は
+# BUTTON4_PRESSED の5ビット上にある。ABI v1（macOS 標準など）にはボタン5が無く、
+# 下スクロールは REPORT_MOUSE_POSITION と同じ 0x8000000 で届く。
+# v2 の 0x8000000 は BUTTON_ALT なので、全環境で同じ値を使ってはいけない。
 module Curses
-  BUTTON5_PRESSED = 0x8000000 unless defined?(BUTTON5_PRESSED)
+  unless defined?(BUTTON5_PRESSED)
+    BUTTON5_PRESSED = BUTTON4_PRESSED == 0x10000 ? BUTTON4_PRESSED << 5 : 0x8000000
+  end
 end
 
 module Textbringer
@@ -16,7 +21,10 @@ end
 
 module Textbringer
   module Mouse
-    # Mouse機能を初期化
+    # マウスイベントを要求する。Curses の初期化後に呼ぶ。何度呼んでもよい。
+    def self.setup
+      Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
+    end
   end
 
   # Window#get_charの拡張 - マウスイベント検出
@@ -313,10 +321,14 @@ module Textbringer
     def start(&block)
       original_start do
         # Curses.init_screen後にマウスを有効化
-        Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
+        Mouse.setup
 
         block.call
       end
     end
   end
+
+  # txtb はプラグインと ~/.textbringer.rb を Window.start のブロック内で読み込む。
+  # その時点で上のフックは通過済みなので、起動後に読み込まれた場合はここで有効化する。
+  Mouse.setup if Window.class_variable_get(:@@started)
 end

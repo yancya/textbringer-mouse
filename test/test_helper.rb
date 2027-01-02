@@ -26,7 +26,7 @@ module Curses
   BUTTON3_CLICKED = 0x4000 unless defined?(BUTTON3_CLICKED)
 
   BUTTON4_PRESSED = 0x80000 unless defined?(BUTTON4_PRESSED)    # スクロール上
-  BUTTON5_PRESSED = 0x8000000 unless defined?(BUTTON5_PRESSED)   # スクロール下
+  # BUTTON5_PRESSED（スクロール下）は lib 側の定義をそのまま使う
 
   ALL_MOUSE_EVENTS = 0xfffffff unless defined?(ALL_MOUSE_EVENTS)
   REPORT_MOUSE_POSITION = 0x8000000 unless defined?(REPORT_MOUSE_POSITION)
