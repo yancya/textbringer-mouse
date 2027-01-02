@@ -1,0 +1,65 @@
+# Trigger convention (same as yancya/textbringer-auto-revert): pushing a `v*` tag
+# that matches lib/textbringer/mouse/version.rb publishes the gem to RubyGems via
+# Trusted Publishing (OIDC) and creates a GitHub Release; workflow_dispatch is kept
+# for parity but a tag push is the supported path.
+# Differences from the sibling are listed in .github/design/release-workflow.md.
+name: Release to RubyGems
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Install dependencies
+        run: bundle install
+
+      - name: Verify tag matches gem version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(ruby -r ./lib/textbringer/mouse/version -e 'print Textbringer::Mouse::VERSION')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match gem version v$version"
+            exit 1
+          fi
+
+      - name: Run tests
+        run: bundle exec rake test
+        env:
+          # test_helper.rb がテストごとに実 Curses::Window を生成するため、
+          # terminfo を引けないと "Error opening terminal: unknown" で落ちる。
+          TERM: xterm-256color
+
+      - name: Publish to RubyGems
+        uses: rubygems/release-gem@v1
+        with:
+          # RubyGems.org account ID of the gem owner (handle: yancya). Needed only
+          # while the gem is pushed through a *pending* trusted publisher, i.e. for
+          # the first release. Harmless afterwards; may be removed after 0.1.0.
+          owner: '67439'
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: 'pkg/*.gem'
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
