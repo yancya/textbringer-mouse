@@ -21,10 +21,7 @@ end
 
 module Textbringer
   module Mouse
-    # マウスイベントを要求する。Curses の初期化後に呼ぶ。何度呼んでもよい。
-    def self.setup
-      Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
-    end
+    # Mouse機能を初期化
   end
 
   # Window#get_charの拡張 - マウスイベント検出
@@ -321,7 +318,7 @@ module Textbringer
     def start(&block)
       original_start do
         # Curses.init_screen後にマウスを有効化
-        Mouse.setup
+        Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
 
         block.call
       end
@@ -330,5 +327,7 @@ module Textbringer
 
   # txtb はプラグインと ~/.textbringer.rb を Window.start のブロック内で読み込む。
   # その時点で上のフックは通過済みなので、起動後に読み込まれた場合はここで有効化する。
-  Mouse.setup if Window.class_variable_get(:@@started)
+  if Window.class_variable_get(:@@started)
+    Curses.mousemask(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION)
+  end
 end
