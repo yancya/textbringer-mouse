@@ -42,11 +42,17 @@ class TestMouseIntegration < MouseTestCase
   end
 
   def test_handle_mouse_click_with_button1_pressed
-    pend "Requires full Window/Buffer initialization"
+    Curses.push_mouse_event(bstate: Curses::BUTTON1_PRESSED, x: 3, y: 0)
+    @window.send(:handle_mouse_event)
+
+    assert_equal(3, @buffer.point)
   end
 
   def test_handle_mouse_click_with_button1_released
-    pend "Requires full Window/Buffer initialization"
+    Curses.push_mouse_event(bstate: Curses::BUTTON1_RELEASED, x: 2, y: 1)
+    @window.send(:handle_mouse_event)
+
+    assert_equal("Line 1\nLi".bytesize, @buffer.point)
   end
 
   def test_handle_mouse_scroll_up_moves_top_of_window_up_by_default_lines
@@ -137,17 +143,44 @@ class TestMouseIntegration < MouseTestCase
   end
 
   def test_handle_mouse_click_switches_window_focus
-    pend "Requires full Window/Buffer initialization"
+    other = create_test_window(name: "*other*", y: @window.lines, content: "Other buffer")
+    assert_same(other, Window.current)
+
+    Curses.push_mouse_event(bstate: Curses::BUTTON1_CLICKED, x: 3, y: 1)
+    other.send(:handle_mouse_event)
+
+    assert_same(@window, Window.current)
+    assert_same(@buffer, Buffer.current)
+    assert_equal("Line 1\nLin".bytesize, @buffer.point)
+    assert_equal(0, other.buffer.point)
   end
 
   def test_handle_mouse_click_outside_windows
-    pend "Requires full Window/Buffer initialization"
+    @buffer.goto_char(2)
+    Curses.push_mouse_event(bstate: Curses::BUTTON1_CLICKED, x: @window.columns, y: 0)
+    @window.send(:handle_mouse_event)
+
+    assert_same(@window, Window.current)
+    assert_same(@buffer, Buffer.current)
+    assert_equal(2, @buffer.point)
   end
 
   def test_mousemask_initialization
-    # Window.start時に mousemask が呼ばれるように変更されたため、
-    # このテストはペンディング（実際のWindow.start実行が必要）
-    pend "Requires Window.start to be called"
+    previous_mask = Curses.mouse_mask
+
+    # プラグインの start は継承し、端末を初期化する部分だけを差し替える。
+    window_class = Class.new(Window) do
+      def self.original_start
+        Curses.mouse_mask = 0
+        yield
+      end
+    end
+
+    mask_at_start = nil
+    window_class.start { mask_at_start = Curses.mouse_mask }
+    assert_equal(Curses::ALL_MOUSE_EVENTS | Curses::REPORT_MOUSE_POSITION, mask_at_start)
+  ensure
+    Curses.mouse_mask = previous_mask
   end
 
   def test_screen_to_buffer_pos_returns_nil_for_modeline
