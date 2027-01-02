@@ -9,7 +9,7 @@ Gem::Specification.new do |spec|
   spec.email = ["yancya@upec.jp"]
 
   spec.summary = "Mouse mode for Textbringer"
-  spec.description = "A Textbringer plugin that provides mouse mode support with syntax highlighting."
+  spec.description = "A Textbringer plugin that provides mouse support: click, word and line selection, middle-click yank, and wheel scrolling."
   spec.homepage = "https://github.com/yancya/textbringer-mouse"
   spec.license = "WTFPL"
   spec.required_ruby_version = ">= 3.2.0"
@@ -22,7 +22,7 @@ Gem::Specification.new do |spec|
   spec.files = IO.popen(%w[git ls-files -z], chdir: __dir__, err: IO::NULL) do |ls|
     ls.readlines("\x0", chomp: true).reject do |f|
       (f == gemspec) ||
-        f.start_with?(*%w[bin/ Gemfile .gitignore .rspec spec/ .github/])
+        f.start_with?(*%w[bin/ Gemfile .gitignore .rspec spec/ .github/ docs/ tools/ AGENTS.md])
     end
   end
   spec.bindir = "exe"
